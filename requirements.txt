@@ -1,0 +1,10 @@
+# PyTorch — install the build matching your CUDA, e.g.:
+#   pip install torch --extra-index-url https://download.pytorch.org/whl/cu117
+torch>=1.13.1
+
+# DINOv3 backbone
+timm>=1.0.26
+
+# image handling
+opencv-python>=4.6.0
+numpy>=1.21.0

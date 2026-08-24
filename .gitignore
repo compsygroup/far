@@ -1,0 +1,18 @@
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# editor / os
+.vscode/
+.idea/
+.DS_Store
+
+# NOTE: weights/occ_dinov3_D_alldata.pt (the trained head, ~0.8 MB) IS committed —
+# it is required and small. The DINOv3 backbone is fetched by timm at runtime.
