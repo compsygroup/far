@@ -1,4 +1,4 @@
-# FAR — Face Analysis Readiness
+# Face Analysis Readiness (FAR) Score
 
 Scores how analysis-ready (visible / unoccluded) a face is, in [0, 1]
 (1 = fully visible, 0 = fully occluded). The model is a frozen DINOv3 ViT-B/16
