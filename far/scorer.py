@@ -1,4 +1,4 @@
-"""Face-visibility scorer: (frame, face rect) -> visibility score in [0, 1]."""
+"""FAR (Face Analysis Readiness) scorer: (frame, face rect) -> score in [0, 1]."""
 import os
 import threading
 
@@ -6,14 +6,27 @@ import cv2
 import numpy as np
 import torch
 
-from facevis.model import DinoV3OcclusionNet, REGIONS
+from far.model import DinoV3OcclusionNet, REGIONS
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _DEFAULT_CKPT = os.environ.get(
-    "FACEVIS_CKPT",
+    "FAR_CKPT",
     os.path.join(os.path.dirname(_HERE), "weights", "occ_dinov3_D_alldata.pt"))
 
 MARGIN, SIZE = 0.20, 256
+
+# Region weights for the primary (weighted) FAR score: a weighted geometric mean,
+# so a covered mouth cannot be masked by otherwise-visible regions.
+# Order matches REGIONS: lbrow, rbrow, leye, reye, nose, mouth.
+WEIGHTS = np.array([0.5, 0.5, 2.0, 2.0, 1.0, 3.0], np.float32)
+WEIGHTS /= WEIGHTS.sum()
+EPS = 0.01
+
+
+def weighted_far(region_scores):
+    """Weighted geometric mean over the 6 region visibilities -> scalar in [0, 1]."""
+    v = np.clip(np.asarray(region_scores, np.float32), 0.0, 1.0)
+    return float(np.exp((np.log(v + EPS) * WEIGHTS).sum(-1)) - EPS)
 
 
 def _square_crop(img, x1, y1, x2, y2, margin=MARGIN, size=SIZE):
@@ -33,7 +46,7 @@ def _square_crop(img, x1, y1, x2, y2, margin=MARGIN, size=SIZE):
     return cv2.resize(patch, (size, size), interpolation=cv2.INTER_AREA)
 
 
-class FaceVisibility:
+class FAR:
     """Loads the model once; call score()/regions_score() per face rect (x, y, w, h)."""
 
     def __init__(self, ckpt=_DEFAULT_CKPT, device=None):
@@ -48,19 +61,34 @@ class FaceVisibility:
         self.std = np.array(ck["std"], np.float32) * 255.0
         self.regions = ck.get("regions", REGIONS)
 
+    def _prep(self, crop_bgr):
+        im = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
+        return torch.from_numpy((im - self.mean) / self.std).permute(2, 0, 1)
+
     @torch.no_grad()
     def _forward(self, frame_bgr, x, y, w, h):
         crop = _square_crop(frame_bgr, x, y, x + w, y + h)
         if crop is None:
             return None
-        im = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).astype(np.float32)
-        t = torch.from_numpy((im - self.mean) / self.std).permute(2, 0, 1)
+        t = self._prep(crop)
         return torch.sigmoid(self.net(t.unsqueeze(0).to(self.device))).cpu().numpy()[0]
 
-    def score(self, frame_bgr, x, y, w, h):
-        """Mean visibility in [0, 1] for the face at (x, y, w, h); nan if rect is off-frame."""
+    @torch.no_grad()
+    def forward_crops(self, crops_bgr):
+        """Batch of prepared 256px crops -> (N, 6) region visibilities."""
+        batch = torch.stack([self._prep(c) for c in crops_bgr])
+        return torch.sigmoid(self.net(batch.to(self.device))).cpu().numpy()
+
+    def score(self, frame_bgr, x, y, w, h, weighted=True):
+        """FAR score in [0, 1] for the face at (x, y, w, h); nan if rect is off-frame.
+
+        weighted=True (default): weighted geometric mean over regions (mouth 3,
+        eyes 2, nose 1, brows 0.5). weighted=False: plain mean of the 6 regions.
+        """
         o = self._forward(frame_bgr, x, y, w, h)
-        return float("nan") if o is None else float(o.mean())
+        if o is None:
+            return float("nan")
+        return weighted_far(o) if weighted else float(o.mean())
 
     def regions_score(self, frame_bgr, x, y, w, h):
         """Per-region visibility dict, or None."""
@@ -70,14 +98,17 @@ class FaceVisibility:
         return {r: float(v) for r, v in zip(self.regions, o)}
 
 
+# Backwards-compatible alias for the old facevis API.
+FaceVisibility = FAR
+
 _default = None
 _lock = threading.Lock()
 
 
-def score(frame_bgr, x, y, w, h, ckpt=None, device=None):
-    """Convenience wrapper over a single cached FaceVisibility instance."""
+def score(frame_bgr, x, y, w, h, weighted=True, ckpt=None, device=None):
+    """Convenience wrapper over a single cached FAR instance."""
     global _default
     with _lock:
         if _default is None:
-            _default = FaceVisibility(ckpt or _DEFAULT_CKPT, device)
-    return _default.score(frame_bgr, x, y, w, h)
+            _default = FAR(ckpt or _DEFAULT_CKPT, device)
+    return _default.score(frame_bgr, x, y, w, h, weighted=weighted)

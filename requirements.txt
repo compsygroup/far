@@ -8,3 +8,7 @@ timm>=1.0.26
 # image handling
 opencv-python>=4.6.0
 numpy>=1.21.0
+
+# only needed for far.video (per-video scoring with face detection)
+ultralytics>=8.0.0
+pandas>=1.5.0

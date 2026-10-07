@@ -1,12 +1,27 @@
-# face-visibility (FV)
+# FAR — Face Analysis Readiness
 
-A face-visibility scorer: given a video frame and one face rectangle, it returns a
-single **FV score in `[0, 1]`** (1 = fully visible, 0 = fully occluded). It is a
-DINOv3 occlusion model — the frozen `DINOv3 ViT-B/16` backbone (variant-D:
-mean of the last-4 blocks) with a small trained per-region head.
+Scores how analysis-ready (visible / unoccluded) a face is, in [0, 1]
+(1 = fully visible, 0 = fully occluded). The model is a frozen DINOv3 ViT-B/16
+backbone (mean of the last four blocks) with a small trained per-region head that
+rates six face regions: left/right brow, left/right eye, nose, mouth.
 
-One frame in, one score out. There is no detection or tracking here — you supply
-the face rectangle (e.g. from the `facetrack` pipeline / bitbox rects).
+Two entry points:
+
+- **frame + rect → score** (`far.score` / the `FAR` class) — no detection or
+  tracking here; you pass in the face rectangle, for example from the facetrack
+  pipeline or bitbox rects.
+- **video list → per-video FAR csv** (`python -m far.video`) — runs a bundled
+  yolov8n-face detector per sampled frame and aggregates per video.
+
+## The FAR score
+
+Per frame, the six region visibilities are combined as a **weighted geometric
+mean** (mouth 3, each eye 2, nose 1, each brow 0.5), so a covered mouth cannot be
+masked by otherwise-visible regions. This is the primary score; the plain
+(equal-weight) mean is available everywhere as the unweighted variant.
+
+Caveat: beards read as sustained mouth occlusion, so the unweighted score is the
+fairer number for heavily bearded subjects.
 
 ## Install
 
@@ -14,66 +29,88 @@ the face rectangle (e.g. from the `facetrack` pipeline / bitbox rects).
 pip install -r requirements.txt      # install torch for your CUDA first
 ```
 
-The trained head (`weights/occ_dinov3_D_alldata.pt`, ~0.8 MB) ships with the repo.
-On first run, `timm` downloads the frozen DINOv3 ViT-B backbone (~86 MB) from the
-HuggingFace hub.
+The trained head (`weights/occ_dinov3_D_alldata.pt`, about 0.9 MB) is in the repo.
+On first run, timm downloads the DINOv3 ViT-B backbone (about 86 MB) from the
+HuggingFace hub. `ultralytics` and `pandas` are only needed for `far.video`.
 
 ## Usage
 
-Python:
+Python (frame + rect):
 
 ```python
 import cv2
-from facevis import FaceVisibility
+from far import FAR
 
-fv = FaceVisibility()                       # loads the model once
+m = FAR()                                   # loads the model once
 frame = cv2.imread("frame.jpg")             # full frame (may contain many faces)
-s = fv.score(frame, x, y, w, h)             # bitbox rect -> float in [0,1]
+s = m.score(frame, x, y, w, h)              # bitbox rect -> weighted FAR in [0,1]
+s = m.score(frame, x, y, w, h, weighted=False)   # plain region mean
 
-# optional per-region breakdown
-regions = fv.regions_score(frame, x, y, w, h)
+regions = m.regions_score(frame, x, y, w, h)
 # {'lbrow':.., 'rbrow':.., 'leye':.., 'reye':.., 'nose':.., 'mouth':..}
 ```
 
 One-shot convenience (cached model):
 
 ```python
-from facevis import score
+from far import score
 s = score(frame, x, y, w, h)
 ```
 
-Command line:
+Command line, one face:
 
 ```bash
-python -m facevis.cli frame.jpg 641 61 275 435
-python -m facevis.cli frame.jpg 641 61 275 435 --regions
+python -m far.cli frame.jpg 641 61 275 435
+python -m far.cli frame.jpg 641 61 275 435 --regions --unweighted
 ```
 
-## Interface
+Whole videos:
 
-| | |
+```bash
+python -m far.video --list videos.txt --out output/
+```
+
+`--list` is a txt file with one video path per line (or a csv with a `path`
+column). Frames are sampled every 10th frame by default (`--step`); ~830 samples
+on a 5-min 25 fps video is plenty for a stable per-video mean. Resumable (existing
+npz are skipped); `--shard i --nshard n` with `DEV=<gpu>` for multi-GPU.
+
+Output per video: an npz with per-frame scores, plus `far_scores.csv`:
+
+| column | meaning |
 |---|---|
-| **Input** | full frame (BGR ndarray) + one face rect `x, y, w, h` (bitbox format) |
-| **Output** | single float in `[0, 1]` (mean of 6 region visibilities); `nan` if the rect is fully off-frame |
-| **Cropping** | done internally — square box + **20% margin**, resized to 256px. The rect need not be the exact crop. |
-| **Multiple faces** | fine — the frame may contain several faces; only the region under the rect is scored |
+| `video` | video filename (no extension) |
+| `pct_no_face` | % of sampled frames with no detected face (excluded from FAR columns) |
+| `FAR_weighted` | per-video mean of the frame-level weighted score (**primary**) |
+| `FAR_unweighted` | per-video mean of the plain equal-weight region average |
+| `FAR_median` | per-video median of the frame-level weighted score |
+| `far_lbrow` … `far_mouth` | per-video mean visibility of each region |
 
 ## Model
 
-- Backbone: `vit_base_patch16_dinov3.lvd1689m` (frozen), tap = mean of last-4 blocks.
-- Head: per-region spatial attention → 6 region-visibility outputs (`lbrow, rbrow,
-  leye, reye, nose, mouth`); the reported score is their mean.
-- Normalisation: ImageNet mean/std (stored in the checkpoint).
+- Backbone: `vit_base_patch16_dinov3.lvd1689m`, frozen, mean of the last four blocks.
+- Head: per-region spatial attention over the token grid, 6 region outputs.
+- Training: 10,098 human-annotated face crops (infants, parents, adolescents;
+  317 participants). Held-out GroupKFold accuracy vs human annotators:
+  MAE 0.042, Spearman rho 0.89.
+- Cropping is done internally (square box with a 20% margin, black-padded,
+  resized to 256px), so the rect does not need to be the exact crop.
+- Normalisation: ImageNet mean/std, stored in the checkpoint.
 
 ## Layout
 
 ```
-face-visibility/
-├── facevis/
-│   ├── model.py     # DINOv3 occlusion net (backbone + attention head)
-│   ├── scorer.py    # FaceVisibility: crop + forward -> score
-│   └── cli.py       # command-line entry
+face-analysis-readiness/
+├── far/
+│   ├── model.py     # DINOv3 backbone + attention head
+│   ├── scorer.py    # FAR: crop + forward -> score (weighted_far aggregate)
+│   ├── video.py     # video list -> per-video far_scores.csv (YOLO detection)
+│   └── cli.py       # command-line entry, one face
 ├── weights/
-│   └── occ_dinov3_D_alldata.pt   # trained head (committed)
+│   ├── occ_dinov3_D_alldata.pt   # trained head
+│   └── yolov8n-face.pt           # face detector for far.video
 └── requirements.txt
 ```
+
+Formerly published as `face-visibility` (FV); `from far import FaceVisibility`
+still works as an alias of `FAR`.
