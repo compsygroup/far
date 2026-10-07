@@ -57,6 +57,18 @@ from far import score
 s = score(frame, x, y, w, h)
 ```
 
+No rect yet? The bundled detector can find one (needs `ultralytics`):
+
+```python
+from far import detect_face, detect_faces
+
+rect = detect_face(frame)            # best face as (x, y, w, h), or None
+if rect:
+    s = m.score(frame, *rect)
+
+detect_faces(frame)                  # all faces, best first: [(x, y, w, h, conf), ...]
+```
+
 Command line, one face:
 
 ```bash

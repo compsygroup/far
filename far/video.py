@@ -33,13 +33,10 @@ import torch
 
 from far.scorer import FAR, _square_crop, WEIGHTS, EPS
 from far.model import REGIONS
+from far.detect import YOLO_PT
 
 cv2.setNumThreads(1)
 torch.set_num_threads(4)
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-YOLO_PT = os.environ.get(
-    "FAR_YOLO", os.path.join(os.path.dirname(_HERE), "weights", "yolov8n-face.pt"))
 
 
 def main(argv=None):
