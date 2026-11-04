@@ -123,6 +123,3 @@ face-analysis-readiness/
 │   └── yolov8n-face.pt           # face detector for far.video
 └── requirements.txt
 ```
-
-Formerly published as `face-visibility` (FV); `from far import FaceVisibility`
-still works as an alias of `FAR`.
